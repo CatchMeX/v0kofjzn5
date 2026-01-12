@@ -1,0 +1,399 @@
+# CMS前端项目开发规则
+
+这是一个基于Next.js的动态CMS前端项目，使用@catchmexz/dynamic-cms-sdk来管理内容。项目采用Pages Router架构，支持博客文章、新闻资讯和产品展示等多种内容类型。
+
+## 项目概述
+
+- **项目类型**: Next.js CMS前端网站
+- **架构**: Pages Router
+- **CMS SDK**: @catchmexz/dynamic-cms-sdk
+- **样式框架**: Tailwind CSS + Radix UI
+- **部署**: 支持静态生成(SSG)和增量静态再生(ISR)
+- **内容管理**: 通过FedinCmsApi MCP (Model Context Protocol) 进行内容类型和内容的增删改查操作
+
+## 核心开发约定
+
+### 1. 页面结构约定
+
+**重要**: 所有的文章的列表及详情页面都必须严格按照以下模式实现：
+
+```
+pages/
+├── [content-type]/
+│   ├── index.tsx     # 列表页面
+│   └── [id].tsx      # 详情页面
+```
+
+例如：
+- `pages/blog/index.tsx` 和 `pages/blog/[id].tsx`
+- `pages/news/index.tsx` 和 `pages/news/[id].tsx`
+- `pages/products/index.tsx` 和 `pages/products/[id].tsx`
+
+### 2. 文章数据格式
+
+后端返回的文章数据格式如下，所有页面都必须按照此格式渲染：
+
+```json
+{
+  "tags": "标签1,标签2,标签3",
+  "title": "文章标题",
+  "content": "文章内容HTML",
+  "excerpt": "文章摘要",
+  "publishDate": "2025-07-15",
+  "id": "文章ID",
+  "website_id": "网站ID",
+  "schema_key": "内容类型",
+  "status": "published",
+  "created_at": "创建时间",
+  "updated_at": "更新时间",
+  "published_at": "发布时间",
+  "user_id": "用户ID",
+  "seo_title": "SEO标题",
+  "seo_description": "SEO描述",
+  "seo_keywords": "SEO关键词",
+  "structured_data": {
+    "@type": "Article",
+    "author": {},
+    "@context": "https://schema.org",
+    "headline": "文章标题",
+    "publisher": {},
+    "description": "文章描述",
+    "dateModified": "2025-07-15",
+    "datePublished": "2025-07-15",
+    "mainEntityOfPage": {}
+  },
+  "cover_image_url": "封面图片URL"
+}
+```
+
+### 3. 列表页面标准实现 (index.tsx)
+
+```typescript
+import type { GetStaticProps } from "next";
+import Link from "next/link";
+import Head from "next/head";
+import { type CMSContent } from "@/lib/cms-api";
+import { client } from '@/lib/cms-client'
+
+interface Props {
+  posts: CMSContent[]; // 根据内容类型调整命名: posts/news/products
+}
+
+export const getStaticProps: GetStaticProps<Props> = async () => {
+  try {
+    const response = await client.getContent<CMSContent>({
+      schemaKey: "blog", // 根据内容类型调整: "blog"/"news"/"products"
+      status: "published",
+      websiteId: process.env.NEXT_PUBLIC_WEBSITE_ID || ''
+    })
+
+    const posts = response.data
+
+    return {
+      props: { posts },
+      revalidate: 3600 // 可选：启用ISR
+    };
+  } catch (error) {
+    console.error("获取内容失败:", error);
+    return {
+      props: { posts: [] },
+      revalidate: 3600
+    };
+  }
+};
+
+// 组件实现...
+```
+
+### 4. 详情页面标准实现 ([id].tsx)
+
+```typescript
+import type { GetStaticPaths, GetStaticProps } from "next";
+import Head from "next/head";
+import { type CMSContent } from "@/lib/cms-api";
+import { client } from '@/lib/cms-client'
+
+interface Props {
+  postData: CMSContent; // 根据内容类型调整命名
+}
+
+export const getStaticPaths: GetStaticPaths = async () => {
+  try {
+    const response = await client.getContent<CMSContent>({
+      schemaKey: "blog", // 根据内容类型调整
+      status: "published",
+      websiteId: process.env.NEXT_PUBLIC_WEBSITE_ID || ''
+    })
+
+    const posts = response?.data || [];
+    const paths = posts.map((post: CMSContent) => ({
+      params: { id: post.id }
+    }));
+
+    return { paths, fallback: "blocking" };
+  } catch (error) {
+    console.error('生成静态路径失败:', error);
+    return { paths: [], fallback: "blocking" };
+  }
+};
+
+export const getStaticProps: GetStaticProps<Props> = async ({ params }) => {
+  try {
+    if (!params?.id) {
+      return { notFound: true };
+    }
+
+    const response = await client.getContentOne({
+      schemaKey: "blog", // 根据内容类型调整
+      status: "published",
+      websiteId: process.env.NEXT_PUBLIC_WEBSITE_ID || '',
+      id: params.id as string
+    })
+
+    if (response && response.data) {
+      return {
+        props: { postData: response.data },
+        revalidate: 3600 // 可选：启用ISR
+      };
+    }
+
+    return { notFound: true };
+  } catch (error) {
+    console.error('获取详情失败:', error);
+    return { notFound: true };
+  }
+};
+
+// 组件实现...
+```
+
+### 5. SEO字段使用规范
+
+在页面中必须正确使用SEO相关字段，通过Head组件设置meta标签：
+
+```tsx
+import Head from 'next/head';
+
+export default function Page({ postData }: { postData: CMSContent }) {
+  // SEO字段的使用优先级
+  const seoTitle = postData?.seo_title || postData?.title || '默认标题';
+  const seoDescription = postData?.seo_description || postData?.excerpt || '默认描述';
+  const seoKeywords = postData?.seo_keywords || postData?.tags || '';
+  
+  // 结构化数据
+  const structuredData = postData?.structured_data || {};
+  
+  return (
+    <>
+      <Head>
+        {/* 基础SEO标签 */}
+        <title>{seoTitle}</title>
+        <meta name="description" content={seoDescription} />
+        <meta name="keywords" content={seoKeywords} />
+        
+        {/* 结构化数据 */}
+        {structuredData && Object.keys(structuredData).length > 0 && (
+          <script
+            type="application/ld+json"
+            dangerouslySetInnerHTML={{
+              __html: JSON.stringify(structuredData)
+            }}
+          />
+        )}
+      </Head>
+      
+      {/* 页面内容 */}
+      <main>
+        {/* 页面内容实现 */}
+      </main>
+    </>
+  );
+}
+```
+
+### 6. 内容类型和内容管理 - 通过MCP操作
+
+**重要**: 所有内容类型和内容的增删改查操作都必须通过MCP (Model Context Protocol) 来完成。MCP服务器名称为 **FedinCmsApi**。
+
+#### MCP工具说明
+
+FedinCmsApi MCP提供了以下工具来管理CMS内容：
+
+**内容类型管理工具**：
+- `list_content_types` - 列出所有可用的内容类型
+- `get_content_type_schema` - 获取指定内容类型的schema信息
+- `create_content_type` - 创建新的内容类型（只需提供uid、title、description，fields是固定的）
+- `update_content_type` - 更新内容类型（只能更新title和description，fields是固定的）
+- `delete_content_type` - 删除内容类型
+
+**内容条目管理工具**：
+- `get_entries` - 获取指定内容类型的条目列表（支持过滤、分页、排序）
+- `get_entry` - 获取单个条目详情
+- `create_entry` - 创建新的内容条目
+- `update_entry` - 更新内容条目（支持更新status字段实现发布/取消发布）
+- `delete_entry` - 删除内容条目
+
+#### 使用MCP的指导原则
+
+1. **内容类型管理**：
+   - 创建新内容类型时，使用 `create_content_type` 工具，只需提供 `uid`、`title`、`description`
+   - 字段结构是固定的，不需要手动配置fields
+   - 更新内容类型时，只能修改 `title` 和 `description`
+
+2. **内容管理**：
+   - 所有内容的增删改查都通过MCP工具完成
+   - 使用 `uid` 参数来指定内容类型（而不是 `contentType` 或 `schema_key`）
+   - 发布/取消发布通过 `update_entry` 工具的 `status` 字段实现
+
+3. **自动化流程**：
+   - 当通过MCP创建新内容类型后，前端项目会自动识别并可以使用该内容类型
+   - 不需要手动修改配置文件或代码
+   - 前端页面会根据内容类型自动生成对应的路由和页面
+
+#### MCP使用示例
+
+使用FedinCmsApi MCP进行内容管理：
+
+```typescript
+// 创建新内容类型
+await FedinCmsApi.callTool('create_content_type', {
+  uid: 'blog',
+  title: '博客文章',
+  description: '用于发布博客文章的内容类型'
+});
+
+// 创建内容条目
+await FedinCmsApi.callTool('create_entry', {
+  uid: 'blog',
+  data: {
+    title: '文章标题',
+    content: '文章内容',
+    excerpt: '文章摘要',
+    tags: '标签1,标签2',
+    publishDate: '2025-01-15',
+    seo_title: 'SEO标题',
+    seo_description: 'SEO描述',
+    seo_keywords: '关键词1,关键词2',
+    cover_image_url: 'https://example.com/image.jpg',
+    status: 'published'
+  }
+});
+
+// 更新内容条目（发布）
+await FedinCmsApi.callTool('update_entry', {
+  uid: 'blog',
+  id: 'entry-id',
+  data: {
+    // 更新其他字段...
+  },
+  status: 'published'
+});
+```
+
+### 7. 网站ID配置管理
+
+当需要修改网站ID时，必须同时更新以下位置：
+
+**环境配置文件** `.env.local`:
+```env
+NEXT_PUBLIC_WEBSITE_ID=your-website-id-here
+```
+
+### 8. Webhook事件处理
+
+`pages/api/webhook.ts` 原则上不需要去修改这个文件的代码，SDK中会自动处理webhook事件，实现增量静态再生(ISR)。
+
+### 9. 开发最佳实践
+
+1. **严格遵循命名约定**: 
+   - 列表页面使用复数形式路径 (`/blog`, `/news`, `/products`)
+   - 详情页面使用动态路由 (`/blog/[id]`, `/news/[id]`, `/products/[id]`)
+
+2. **错误处理**:
+   - 所有API调用都要有try-catch
+   - 提供fallback数据和用户友好的错误信息
+
+3. **性能优化**:
+   - 使用getStaticProps进行静态生成
+   - 合理设置revalidate时间
+   - 使用fallback: "blocking"处理新内容
+
+4. **类型安全**:
+   - 使用CMSContent泛型类型
+
+5. **样式一致性**:
+   - 使用Tailwind CSS类名
+   - 保持响应式设计
+   - 统一的卡片布局和交互效果
+
+## 新增内容类型流程
+
+当需要添加新的内容类型时，按以下步骤操作：
+
+1. **通过FedinCmsApi MCP创建内容类型**：
+   - 使用FedinCmsApi MCP的 `create_content_type` 工具创建新内容类型
+   - 提供 `uid`（如 'blog'）、`title`（如 '博客文章'）、`description`（可选）
+
+2. **创建前端页面文件**：
+   - 创建 `pages/[new-type]/index.tsx` 和 `pages/[new-type]/[id].tsx`
+   - 按照标准模板实现getStaticPaths和getStaticProps
+   - 将 `schemaKey` 设置为新创建的内容类型 `uid`
+
+3. **验证配置**：
+   - 确保环境变量 `NEXT_PUBLIC_WEBSITE_ID` 正确配置
+   - 通过MCP创建测试内容条目
+   - 验证前端页面能正确显示内容
+
+## 样式和页面结构修改规则
+
+### 重要约定：样式修改边界
+
+当用户需要修改样式或页面结构时，必须严格遵循以下原则：
+
+1. **仅修改样式相关代码**：
+   - 只能修改CSS类名、Tailwind CSS类、内联样式
+   - 只能调整HTML结构、布局组件的排列
+   - 只能修改UI组件的props和配置
+
+2. **禁止修改的代码逻辑**：
+   - **绝对不要**修改`getStaticProps`、`getStaticPaths`等数据获取逻辑
+   - **绝对不要**修改API调用、数据处理、状态管理逻辑
+   - **绝对不要**修改路由配置、页面参数处理
+   - **绝对不要**修改业务逻辑、条件判断、循环处理
+   - **绝对不要**修改错误处理、数据验证逻辑
+
+3. **样式修改范围**：
+   ```typescript
+   // ✅ 允许修改的样式代码
+   <div className="bg-blue-500 p-4 rounded-lg"> // Tailwind类名
+   <Button variant="outline" size="lg">      // UI组件props
+   <div style={{color: 'red'}}>             // 内联样式
+   
+   // ❌ 禁止修改的逻辑代码
+   const posts = response.data              // 数据处理
+   if (error) { ... }                       // 错误处理
+   posts.map(post => ...)                   // 数据遍历
+   ```
+
+4. **页面结构修改原则**：
+   - 可以调整组件的嵌套结构和布局
+   - 可以添加或删除纯展示性的HTML元素
+   - 可以修改组件的排列顺序
+   - 但不能修改数据流向和逻辑处理
+
+5. **修改确认清单**：
+   在进行样式修改前，确认：
+   - [ ] 是否只涉及视觉呈现？
+   - [ ] 是否保持了原有的数据获取逻辑？
+   - [ ] 是否保持了原有的错误处理？
+   - [ ] 是否保持了原有的路由和参数处理？
+
+## 注意事项
+
+- **绝对不要**偏离getStaticPaths和getStaticProps的标准实现模式
+- **确保**所有内容获取都使用正确的websiteId
+- **保持**错误处理的一致性和用户体验
+- **样式修改时**严格遵循样式与逻辑分离原则，确保不破坏现有功能
+- **内容类型和内容管理**必须通过FedinCmsApi MCP工具完成
+- **字段结构是固定的**，创建内容类型时不需要配置fields，更新时也不能修改fields
+
